@@ -17,9 +17,6 @@ pub trait Transport: Send + Sync + Clone + 'static {
     /// Receive a message from the transport
     async fn recv(&self) -> Option<Message>;
 
-    /// Try to receive a message without blocking
-    fn try_recv(&self) -> Option<Message>;
-
     /// Get the node ID associated with this transport
     fn node_id(&self) -> NodeId;
 
@@ -124,15 +121,6 @@ impl Transport for InMemoryTransport {
     async fn recv(&self) -> Option<Message> {
         let mut rx = self.receiver.lock().await;
         rx.recv().await
-    }
-
-    fn try_recv(&self) -> Option<Message> {
-        // Try to lock without blocking - if we can't get the lock, return None
-        if let Ok(mut rx) = self.receiver.try_lock() {
-            rx.try_recv().ok()
-        } else {
-            None
-        }
     }
 
     fn node_id(&self) -> NodeId {

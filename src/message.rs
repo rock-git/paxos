@@ -2,8 +2,23 @@
 
 use std::cmp::Ordering;
 
+/// Maximum size for a value in bytes (1MB)
+pub const MAX_VALUE_SIZE: usize = 1024 * 1024;
+
 /// A value that can be proposed and accepted
 pub type Value = String;
+
+/// Validates that a value doesn't exceed the maximum size
+pub fn validate_value_size(value: &str) -> Result<(), crate::PaxosError> {
+    if value.len() > MAX_VALUE_SIZE {
+        Err(crate::PaxosError::ValueTooLarge {
+            size: value.len(),
+            max: MAX_VALUE_SIZE,
+        })
+    } else {
+        Ok(())
+    }
+}
 
 /// Proposal number for ordering proposals
 /// Uses (round, node_id) tuple to ensure global uniqueness
@@ -93,19 +108,16 @@ pub enum Message {
         /// The node that sent this message
         from: crate::NodeId,
     },
-}
 
-impl Message {
-    /// Get the sender of this message
-    pub fn from(&self) -> crate::NodeId {
-        match self {
-            Message::Prepare { from, .. } => *from,
-            Message::Promise { from, .. } => *from,
-            Message::Propose { from, .. } => *from,
-            Message::Accept { from, .. } => *from,
-            Message::Learn { from, .. } => *from,
-        }
-    }
+    /// Negative acknowledgment for rejected proposals
+    Nack {
+        /// The proposal number that was rejected
+        n: ProposalNumber,
+        /// The current highest promised proposal number
+        promised: ProposalNumber,
+        /// The node that sent this message
+        from: crate::NodeId,
+    },
 }
 
 #[cfg(test)]
@@ -139,12 +151,4 @@ mod tests {
         assert_eq!(next.node_id, 1);
     }
 
-    #[test]
-    fn test_message_from() {
-        let msg = Message::Prepare {
-            n: ProposalNumber::new(1, 1),
-            from: 42,
-        };
-        assert_eq!(msg.from(), 42);
-    }
 }
