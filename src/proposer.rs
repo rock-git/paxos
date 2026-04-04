@@ -5,6 +5,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+/// Default timeout for each phase (milliseconds)
+pub const DEFAULT_PHASE_TIMEOUT_MS: u64 = 1000;
+
 /// Proposer role in the Basic Paxos protocol
 ///
 /// The Proposer is responsible for:
@@ -18,6 +21,8 @@ pub struct Proposer {
     response_rx: mpsc::UnboundedReceiver<Message>,
     /// Sender half for the node to use
     response_tx: mpsc::UnboundedSender<Message>,
+    /// Timeout for each phase
+    phase_timeout_ms: u64,
 }
 
 /// Result of the prepare phase
@@ -32,31 +37,36 @@ struct PrepareResult {
 }
 
 impl Proposer {
-    /// Create a new proposer
+    /// Create a new proposer with default timeout
     pub fn new(node_id: NodeId, total_nodes: usize) -> Self {
+        Self::with_timeout(node_id, total_nodes, DEFAULT_PHASE_TIMEOUT_MS)
+    }
+
+    /// Create a new proposer with custom timeout
+    pub fn with_timeout(node_id: NodeId, total_nodes: usize, phase_timeout_ms: u64) -> Self {
         let (response_tx, response_rx) = mpsc::unbounded_channel();
         Self {
             node_id,
             total_nodes,
             response_rx,
             response_tx,
+            phase_timeout_ms,
         }
+    }
+
+    /// Get the current phase timeout in milliseconds
+    pub fn phase_timeout_ms(&self) -> u64 {
+        self.phase_timeout_ms
+    }
+
+    /// Set the phase timeout in milliseconds
+    pub fn set_phase_timeout(&mut self, timeout_ms: u64) {
+        self.phase_timeout_ms = timeout_ms;
     }
 
     /// Get the sender for responses - the Node uses this to forward Promise and Accept messages
     pub fn response_sender(&self) -> mpsc::UnboundedSender<Message> {
         self.response_tx.clone()
-    }
-
-    /// Replace the response sender with a shared one
-    /// This is used when spawning proposals in separate tasks
-    pub fn set_response_sender(&mut self, sender: mpsc::UnboundedSender<Message>) {
-        self.response_tx = sender;
-    }
-
-    /// Get total nodes
-    pub fn total_nodes(&self) -> usize {
-        self.total_nodes
     }
 
     /// Propose a value using two-phase commit
@@ -122,8 +132,9 @@ impl Proposer {
         }
 
         // Collect promises with timeout
-        let timeout = Duration::from_millis(1000);
+        let timeout = Duration::from_millis(self.phase_timeout_ms);
         let deadline = tokio::time::Instant::now() + timeout;
+        let mut nack_highest: Option<ProposalNumber> = None;
 
         while promise_count < quorum {
             let now = tokio::time::Instant::now();
@@ -143,6 +154,18 @@ impl Proposer {
                         promise_count += 1;
                     }
                 }
+                Ok(Some(Message::Nack { n: nack_n, promised, from })) => {
+                    if nack_n == n {
+                        tracing::debug!(
+                            "Phase 1: Received Nack from node {} (promised {:?})",
+                            from, promised
+                        );
+                        // Track the highest promised number we've seen
+                        if nack_highest.map_or(true, |h| promised > h) {
+                            nack_highest = Some(promised);
+                        }
+                    }
+                }
                 Ok(Some(other)) => {
                     tracing::debug!("Phase 1: Received unexpected message: {:?}", other);
                 }
@@ -152,6 +175,13 @@ impl Proposer {
                     });
                 }
                 Err(_) => {
+                    // Check if we received enough Nacks to know we can't succeed
+                    if let Some(highest) = nack_highest {
+                        return Err(PaxosError::AlreadyPromisedHigher {
+                            requested: n,
+                            promised: highest,
+                        });
+                    }
                     return Err(PaxosError::Timeout { phase: "prepare" });
                 }
             }
@@ -215,8 +245,9 @@ impl Proposer {
         }
 
         // Collect accepts with timeout
-        let timeout = Duration::from_millis(1000);
+        let timeout = Duration::from_millis(self.phase_timeout_ms);
         let deadline = tokio::time::Instant::now() + timeout;
+        let mut nack_highest: Option<ProposalNumber> = None;
 
         while accept_count < quorum {
             let now = tokio::time::Instant::now();
@@ -242,6 +273,17 @@ impl Proposer {
                         accept_count += 1;
                     }
                 }
+                Ok(Some(Message::Nack { n: nack_n, promised, from })) => {
+                    if nack_n == n {
+                        tracing::debug!(
+                            "Phase 2: Received Nack from node {} (promised {:?})",
+                            from, promised
+                        );
+                        if nack_highest.map_or(true, |h| promised > h) {
+                            nack_highest = Some(promised);
+                        }
+                    }
+                }
                 Ok(Some(other)) => {
                     tracing::debug!("Phase 2: Received unexpected message: {:?}", other);
                 }
@@ -251,6 +293,12 @@ impl Proposer {
                     });
                 }
                 Err(_) => {
+                    if let Some(highest) = nack_highest {
+                        return Err(PaxosError::AlreadyPromisedHigher {
+                            requested: n,
+                            promised: highest,
+                        });
+                    }
                     return Err(PaxosError::QuorumNotReached {
                         received: accept_count,
                         required: quorum,
@@ -278,7 +326,6 @@ impl Proposer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Proposer;
 
     #[tokio::test]
     async fn test_proposer_creation() {

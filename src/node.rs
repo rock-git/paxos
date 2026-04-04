@@ -101,7 +101,7 @@ impl<T: Transport> Node<T> {
 
                 let remaining = deadline - now;
                 match tokio::time::timeout(remaining, transport.recv()).await {
-                    Ok(Some(msg @ (Message::Promise { .. } | Message::Accept { .. }))) => {
+                    Ok(Some(msg @ (Message::Promise { .. } | Message::Accept { .. } | Message::Nack { .. }))) => {
                         if let Err(_) = response_tx.send(msg) {
                             break; // Proposer is done
                         }
@@ -256,7 +256,7 @@ impl<T: Transport> Node<T> {
 
                             let remaining = deadline - now;
                             match tokio::time::timeout(remaining, transport_clone.recv()).await {
-                                Ok(Some(msg @ (Message::Promise { .. } | Message::Accept { .. }))) => {
+                                Ok(Some(msg @ (Message::Promise { .. } | Message::Accept { .. } | Message::Nack { .. }))) => {
                                     if let Err(_) = response_tx.send(msg) {
                                         break; // Proposer is done
                                     }
@@ -314,9 +314,9 @@ impl<T: Transport> Node<T> {
                     }
                 }
             }
-            // Promise and Accept messages are handled by the proposal task's forwarder
+            // Promise, Accept, and Nack messages are handled by the proposal task's forwarder
             // when running via command channel, or by the propose() method's forwarder
-            Message::Promise { .. } | Message::Accept { .. } => {
+            Message::Promise { .. } | Message::Accept { .. } | Message::Nack { .. } => {
                 tracing::debug!(
                     "Node {} received {:?} (will be handled by proposal forwarder)",
                     self.node_id,

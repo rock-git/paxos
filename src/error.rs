@@ -13,6 +13,14 @@ pub enum PaxosError {
         promised: crate::ProposalNumber,
     },
 
+    /// Value exceeds maximum size limit
+    ValueTooLarge {
+        /// The size of the value
+        size: usize,
+        /// The maximum allowed size
+        max: usize,
+    },
+
     /// Could not reach quorum within timeout
     Timeout {
         /// Description of what timed out
@@ -50,6 +58,9 @@ impl fmt::Display for PaxosError {
         match self {
             PaxosError::AlreadyPromisedHigher { requested, promised } => {
                 write!(f, "Already promised higher proposal: requested {:?}, promised {:?}", requested, promised)
+            }
+            PaxosError::ValueTooLarge { size, max } => {
+                write!(f, "Value too large: {} bytes (max {} bytes)", size, max)
             }
             PaxosError::Timeout { phase } => write!(f, "Timeout during {}", phase),
             PaxosError::QuorumNotReached { received, required } => {

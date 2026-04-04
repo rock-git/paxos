@@ -1,6 +1,7 @@
 //! Acceptor role implementation for Basic Paxos.
 
 use crate::{Message, NodeId, ProposalNumber, Storage, Value};
+use crate::message::validate_value_size;
 
 /// Acceptor role in the Basic Paxos protocol
 ///
@@ -54,14 +55,18 @@ impl<S: Storage> Acceptor<S> {
                 n,
                 promised
             );
-            // Reject by not responding (in a real implementation, might send a Nack)
-            None
+            // Send Nack to allow proposer to retry immediately
+            promised.map(|p| Message::Nack {
+                n,
+                promised: p,
+                from: self.node_id,
+            })
         }
     }
 
     /// Handle a Propose message (Phase 2)
     ///
-    /// Returns an Accept message if the proposal number matches or exceeds
+    /// Returns an Accept message if the proposal number matches
     /// the promised number.
     pub fn handle_propose(
         &mut self,
@@ -69,10 +74,16 @@ impl<S: Storage> Acceptor<S> {
         value: Value,
         from: NodeId,
     ) -> Option<Message> {
+        // Validate value size
+        if let Err(e) = validate_value_size(&value) {
+            tracing::warn!("Acceptor {} rejecting propose with oversized value: {}", self.node_id, e);
+            return None;
+        }
+
         let promised = self.storage.load_promised();
 
-        // Only accept if this proposal number >= promised number
-        if promised.map_or(true, |p| n >= p) {
+        // Only accept if this proposal number == promised number
+        if promised.map_or(true, |p| n == p) {
             // Save the accepted value
             self.storage.save_accepted(n, value.clone());
 
@@ -96,8 +107,12 @@ impl<S: Storage> Acceptor<S> {
                 n,
                 promised
             );
-            // Reject by not responding
-            None
+            // Send Nack to allow proposer to retry immediately
+            promised.map(|p| Message::Nack {
+                n,
+                promised: p,
+                from: self.node_id,
+            })
         }
     }
 
@@ -150,10 +165,18 @@ mod tests {
         let n2 = ProposalNumber::new(2, 1);
         acceptor.handle_prepare(n2, 0);
 
-        // Lower number should be rejected (returns None)
+        // Lower number should be rejected (returns Nack)
         let n1 = ProposalNumber::new(1, 1);
         let response = acceptor.handle_prepare(n1, 0);
-        assert!(response.is_none());
+        assert!(response.is_some());
+        assert_eq!(
+            response,
+            Some(Message::Nack {
+                n: n1,
+                promised: n2,
+                from: 1,
+            })
+        );
     }
 
     #[test]
@@ -190,7 +213,15 @@ mod tests {
         // Try to propose with lower number
         let n1 = ProposalNumber::new(1, 1);
         let response = acceptor.handle_propose(n1, "value1".to_string(), 0);
-        assert!(response.is_none());
+        assert!(response.is_some());
+        assert_eq!(
+            response,
+            Some(Message::Nack {
+                n: n1,
+                promised: n2,
+                from: 1,
+            })
+        );
     }
 
     #[test]
